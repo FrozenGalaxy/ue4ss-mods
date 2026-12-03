@@ -1,0 +1,8 @@
+*.log
+*.dmp
+*.sav
+*.tmp
+.env
+.env.*
+Thumbs.db
+.DS_Store
