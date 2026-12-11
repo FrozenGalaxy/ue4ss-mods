@@ -1,14 +1,6 @@
 local MOD_NAME = "ExodusDebugCheatMod"
-local MOVE_FLYING = 5
-local MOVE_WALKING = 1
-
-local ImmortalityHandles = {}
-local FlyOverrides = {}
-local NoClipStates = {}
-local CachedController = nil
-local CachedPawn = nil
-local LastKeyFire = {}
-local FLIGHT_STEP = 140.0
+local CommandCallbacks = {}
+local CachedController
 
 local function IsValid(object)
     if not object then return false end
@@ -34,12 +26,6 @@ local function ClassName(object)
     return ok and name or "<unknown>"
 end
 
-local function ObjectName(object)
-    if not IsValid(object) then return "<invalid>" end
-    local ok, name = pcall(function() return object:GetFullName() end)
-    return ok and name or "<unknown>"
-end
-
 local function Reply(ar, message)
     local line = "[" .. MOD_NAME .. "] " .. message
     print(line .. "\n")
@@ -50,7 +36,6 @@ end
 local function GetPlayerContext()
     if IsValid(CachedController) then
         local pawn = Read(CachedController, "Pawn")
-        if not IsValid(pawn) and IsValid(CachedPawn) then pawn = CachedPawn end
         if IsValid(pawn) then return CachedController, pawn end
         return CachedController, nil
     end
@@ -82,610 +67,646 @@ RegisterHook("/Script/Engine.PlayerController:ClientRestart",
         end
 
         CachedController = controller
-        CachedPawn = pawn
         print("[" .. MOD_NAME .. "] Cached ClientRestart context: controller=" .. ClassName(controller)
             .. "; pawn=" .. ClassName(pawn) .. "\n")
     end
 )
 
-local function GetMovement(pawn)
+local MOVE_WALKING = 1
+local MOVE_NAV_WALKING = 2
+local MOVE_CUSTOM = 6
+local AE_MOVE_FLY = 2
+local NO_COLLISION = 0
+local GHOST_INTERVAL_MS = 33
+local GHOST_VERTICAL_STEP = 22
+
+local Ghost
+local GhostRecovery
+local SpaceBar = { KeyName = FName("SpaceBar") }
+local CrouchKey = { KeyName = FName("C") }
+local PageUp = { KeyName = FName("PageUp") }
+local PageDown = { KeyName = FName("PageDown") }
+local GhostInputOptions = {
+    bIgnoreAllPressedKeysUntilRelease = true,
+    bForceImmediately = true,
+    bNotifyUserSettings = false,
+}
+
+local function ApplyGhostInput(state, controller)
+    local library = StaticFindObject("/Script/Engine.Default__SubsystemBlueprintLibrary")
+    local subsystemClass = StaticFindObject("/Script/EnhancedInput.EnhancedInputLocalPlayerSubsystem")
+    local contextClass = StaticFindObject("/Script/EnhancedInput.InputMappingContext")
+    local actionClass = StaticFindObject("/Script/EnhancedInput.InputAction")
+    assert(IsValid(library) and IsValid(subsystemClass) and IsValid(contextClass) and IsValid(actionClass),
+        "Enhanced Input classes unavailable")
+
+    local subsystem = library:GetLocalPlayerSubSystemFromPlayerController(controller, subsystemClass)
+    assert(IsValid(subsystem), "local Enhanced Input subsystem unavailable")
+    local context = StaticConstructObject(contextClass, subsystem)
+    assert(IsValid(context), "could not create Ghost input context")
+    local action = StaticConstructObject(actionClass, context)
+    assert(IsValid(action), "could not create Ghost input action")
+    action.bConsumeInput = true
+    context:MapKey(action, SpaceBar)
+    context:MapKey(action, CrouchKey)
+
+    -- Reserve just these two keys. Read their held state directly for flight.
+    state.InputSubsystem = subsystem
+    state.InputContext = context
+    subsystem:AddMappingContext(context, 2147483647, GhostInputOptions)
+end
+
+local function GhostStatus(pawn)
+    if not IsValid(pawn) then return "no local pawn" end
     local movement = Read(pawn, "CharacterMovement")
-    if IsValid(movement) then return movement end
-    return nil
-end
-
-local function ReadCollisionEnabled(component)
-    if not IsValid(component) then return nil end
-    local ok, value = pcall(function() return component:GetCollisionEnabled() end)
-    if ok and type(value) == "number" then return value end
-    value = Read(component, "CollisionEnabled")
-    if type(value) == "number" then return value end
-    return nil
-end
-
-local function CollisionText(pawn)
     local capsule = Read(pawn, "CapsuleComponent")
-    local collision = ReadCollisionEnabled(capsule)
-    if collision ~= nil then return "capsule collision=" .. tostring(collision) end
-    local ok, value = pcall(function() return pawn:GetActorEnableCollision() end)
-    return "actor collision=" .. (ok and tostring(value) or "unavailable")
+    local location = pawn:K2_GetActorLocation()
+    return string.format("%s, mode=%s/%s, capsule collision=%s, position=(%.1f, %.1f, %.1f)",
+        Ghost and (Ghost.Loop and "on" or "recovery pending") or "off",
+        tostring(Read(movement, "MovementMode")), tostring(Read(movement, "CustomMovementMode")),
+        IsValid(capsule) and tostring(capsule:GetCollisionEnabled()) or "unavailable",
+        location.X, location.Y, location.Z)
 end
 
-local function StepManualFlight(direction)
-    local controller, pawn = GetPlayerContext()
-    if not IsValid(controller) or not IsValid(pawn) then return end
-    local movement = GetMovement(pawn)
-    local address = Address(movement)
-    local state = address and FlyOverrides[address]
-    if not state or not state.Manual then return end
-
-    local rotationOk, rotation = pcall(function() return controller:GetControlRotation() end)
-    local locationOk, location = pcall(function() return pawn:GetActorLocation() end)
-    if not rotationOk or not locationOk or not rotation or not location then return end
-
-    local yaw = math.rad(tonumber(rotation.Yaw) or 0.0)
-    local pitch = math.rad(tonumber(rotation.Pitch) or 0.0)
-    local dx, dy, dz = 0.0, 0.0, 0.0
-    if direction == "forward" or direction == "back" then
-        local sign = direction == "forward" and 1.0 or -1.0
-        dx = math.cos(yaw) * math.cos(pitch) * sign * FLIGHT_STEP
-        dy = math.sin(yaw) * math.cos(pitch) * sign * FLIGHT_STEP
-        dz = math.sin(pitch) * sign * FLIGHT_STEP
-    elseif direction == "right" or direction == "left" then
-        local sign = direction == "right" and 1.0 or -1.0
-        dx = -math.sin(yaw) * sign * FLIGHT_STEP
-        dy = math.cos(yaw) * sign * FLIGHT_STEP
-    elseif direction == "up" or direction == "down" then
-        dz = (direction == "up" and 1.0 or -1.0) * FLIGHT_STEP
+local function StopGhost()
+    local state = Ghost
+    if not state then return true, "already off" end
+    if state.Loop then
+        CancelDelayedAction(state.Loop)
+        state.Loop = nil
     end
 
-    local destination = {
-        X = (tonumber(location.X) or 0.0) + dx,
-        Y = (tonumber(location.Y) or 0.0) + dy,
-        Z = (tonumber(location.Z) or 0.0) + dz,
-    }
-    local targetRotation = {
-        Pitch = tonumber(rotation.Pitch) or 0.0,
-        Yaw = tonumber(rotation.Yaw) or 0.0,
-        Roll = tonumber(rotation.Roll) or 0.0,
-    }
-    local teleportOk, teleportResult = pcall(function()
-        return pawn:K2_TeleportTo(destination, targetRotation)
-    end)
-    local afterOk, after = pcall(function() return pawn:GetActorLocation() end)
-    print("[" .. MOD_NAME .. "] Manual flight step " .. direction .. "; TeleportTo="
-        .. (teleportOk and tostring(teleportResult) or ("error: " .. tostring(teleportResult)))
-        .. "; position=" .. (afterOk and (tostring(after.X) .. "," .. tostring(after.Y) .. "," .. tostring(after.Z)) or "unavailable") .. "\n")
-end
-
-local function EnableFly(pawn)
-    local movement = GetMovement(pawn)
-    if not movement then return false, "the player has no valid character movement component" end
-
-    local address = Address(movement)
-    if not address then return false, "could not identify the movement component" end
-    if FlyOverrides[address] then return true, "already enabled" end
-
-    local originalMode = Read(movement, "MovementMode")
-    if type(originalMode) ~= "number" then return false, "could not read the current movement mode" end
-    local originalCustomMode = Read(movement, "CustomMovementMode")
-    if type(originalCustomMode) ~= "number" then originalCustomMode = 0 end
-    local state = {
-        Component = movement,
-        Pawn = pawn,
-        OriginalMode = originalMode,
-        OriginalCustomMode = originalCustomMode,
-        OriginalCheatFlying = Read(movement, "bCheatFlying"),
-    }
-    if type(state.OriginalCheatFlying) ~= "boolean" then state.OriginalCheatFlying = false end
-    local actorCollision = Read(pawn, "bActorEnableCollision")
-    if type(actorCollision) ~= "boolean" then
-        local readOk, value = pcall(function() return pawn:GetActorEnableCollision() end)
-        if readOk and type(value) == "boolean" then actorCollision = value end
-    end
-    state.OriginalActorCollision = actorCollision
-    state.OriginalGravityScale = Read(movement, "GravityScale")
-
-    local attempts = {}
-    local controller = IsValid(CachedController) and CachedController or nil
-    local cheatManager = controller and Read(controller, "CheatManager") or nil
-    if IsValid(cheatManager) then
-        local ok, err = pcall(function() cheatManager:Fly() end)
-        attempts[#attempts + 1] = "CheatManager.Fly=" .. (ok and "called" or tostring(err))
-    else
-        attempts[#attempts + 1] = "CheatManager=unavailable"
-    end
-
-    if Read(movement, "MovementMode") ~= MOVE_FLYING then
-        local ok, err = pcall(function() pawn:ClientCheatFly() end)
-        attempts[#attempts + 1] = "ClientCheatFly=" .. (ok and "called" or tostring(err))
-    end
-
-    if Read(movement, "MovementMode") ~= MOVE_FLYING then
-        local ok, key = pcall(function()
-            return movement:ApplyMovementModeOverrideForBlueprint(MOVE_FLYING, 0)
+    local failures = {}
+    if state.InputContext then
+        local ok = not IsValid(state.InputSubsystem) or pcall(function()
+            state.InputSubsystem:RemoveMappingContext(state.InputContext, GhostInputOptions)
         end)
-        if ok and type(key) == "number" then
-            state.OverrideKey = key
-            attempts[#attempts + 1] = "movement override key=" .. tostring(key)
-        else
-            attempts[#attempts + 1] = "movement override=" .. tostring(key)
-        end
+        if ok then state.InputContext = nil else failures[#failures + 1] = "input context removal failed" end
+    end
+    if state.CollisionKey then
+        local ok = not IsValid(state.Collision) or pcall(function()
+            state.Collision:PopCharacterCollisionOverride(state.CollisionKey)
+        end)
+        if ok then state.CollisionKey = nil else failures[#failures + 1] = "collision release failed" end
+    end
+    if state.MovementKey then
+        local ok = not IsValid(state.Movement) or pcall(function()
+            state.Movement:RemoveMovementModeOverrideByKey(state.MovementKey)
+        end)
+        if ok then state.MovementKey = nil else failures[#failures + 1] = "movement release failed" end
     end
 
-    if Read(movement, "MovementMode") ~= MOVE_FLYING then
-        local ok, err = pcall(function() movement:SetMovementMode(MOVE_FLYING, 0) end)
-        attempts[#attempts + 1] = "SetMovementMode=" .. (ok and "called" or tostring(err))
+    if #failures == 0 then
+        Ghost = nil
+        return true, GhostStatus(state.Pawn)
     end
-
-    local modeAfter = Read(movement, "MovementMode")
-    if modeAfter ~= MOVE_FLYING then
-        local collisionCanChange = type(actorCollision) == "boolean"
-        if collisionCanChange then
-            local collisionOk = pcall(function() pawn:SetActorEnableCollision(false) end)
-            local readOk, collisionAfter = pcall(function() return pawn:GetActorEnableCollision() end)
-            collisionCanChange = collisionOk and readOk and collisionAfter == false
-        end
-        if collisionCanChange then
-            pcall(function() movement.GravityScale = 0.0 end)
-            state.Manual = true
-            FlyOverrides[address] = state
-            return true, "manual flight active; use W/A/S/D and Q/E for camera-relative steps; movement mode remains " .. tostring(modeAfter)
-                .. "; gravity scale readback=" .. tostring(Read(movement, "GravityScale"))
-        end
-        if state.OverrideKey ~= nil then pcall(function() movement:RemoveMovementModeOverrideByKey(state.OverrideKey) end) end
-        if Read(movement, "bCheatFlying") ~= state.OriginalCheatFlying then
-            pcall(function() movement.bCheatFlying = state.OriginalCheatFlying end)
-        end
-        return false, "MovementMode stayed at " .. tostring(modeAfter)
-            .. " and actor collision could not be disabled; " .. table.concat(attempts, "; ")
-    end
-
-    FlyOverrides[address] = state
-    return true, "MovementMode readback=" .. tostring(modeAfter) .. "; " .. table.concat(attempts, "; ")
+    return false, table.concat(failures, ", ") .. ". Run exodus_ghost off to retry."
 end
 
-local function DisableFly(pawn, forceWalking)
-    local movement = GetMovement(pawn)
-    if not movement then return false, "the player has no valid character movement component" end
-
-    local address = Address(movement)
-    local state = address and FlyOverrides[address]
-    if not state and not forceWalking then return true, "already disabled" end
-
-    local controller = IsValid(CachedController) and CachedController or nil
-    local cheatManager = controller and Read(controller, "CheatManager") or nil
-    local attempts = {}
-    if IsValid(cheatManager) then
-        local ok, err = pcall(function() cheatManager:Walk() end)
-        attempts[#attempts + 1] = "CheatManager.Walk=" .. (ok and "called" or tostring(err))
-    end
-    local walkPawn = state and state.Pawn or pawn
-    if IsValid(walkPawn) then
-        local ok, err = pcall(function() walkPawn:ClientCheatWalk() end)
-        attempts[#attempts + 1] = "ClientCheatWalk=" .. (ok and "called" or tostring(err))
-    end
-    if state and state.OverrideKey ~= nil then
-        local ok, err = pcall(function() movement:RemoveMovementModeOverrideByKey(state.OverrideKey) end)
-        attempts[#attempts + 1] = "RemoveMovementModeOverrideByKey=" .. (ok and "called" or tostring(err))
+local function GhostTick()
+    local state = Ghost
+    if not state or not state.Loop then return end
+    local controller, pawn = GetPlayerContext()
+    if Address(controller) ~= state.ControllerAddress or Address(pawn) ~= state.PawnAddress then
+        GhostRecovery = nil
+        local _, result = StopGhost()
+        Reply(nil, "Ghost ended after pawn replacement. " .. result)
+        return
     end
 
-    local targetMode = forceWalking and MOVE_WALKING or state.OriginalMode
-    local targetCustomMode = forceWalking and 0 or state.OriginalCustomMode
-    local setOk, setError = pcall(function() movement:SetMovementMode(targetMode, targetCustomMode) end)
-    attempts[#attempts + 1] = "SetMovementMode=" .. (setOk and "called" or tostring(setError))
-    if state then
-        local cheatFlyingOk, cheatFlyingError = pcall(function() movement.bCheatFlying = state.OriginalCheatFlying end)
-        attempts[#attempts + 1] = "bCheatFlying restore=" .. (cheatFlyingOk and "called" or tostring(cheatFlyingError))
-        if state.OriginalGravityScale ~= nil then
-            local gravityOk, gravityError = pcall(function() movement.GravityScale = state.OriginalGravityScale end)
-            attempts[#attempts + 1] = "GravityScale restore=" .. (gravityOk and "called" or tostring(gravityError))
-        end
-        if state.Manual and type(state.OriginalActorCollision) == "boolean" then
-            local collisionOk, collisionError = pcall(function() state.Pawn:SetActorEnableCollision(state.OriginalActorCollision) end)
-            attempts[#attempts + 1] = "actor collision restore=" .. (collisionOk and "called" or tostring(collisionError))
-        end
-    end
-
-    local modeAfter = Read(movement, "MovementMode")
-    if state and (modeAfter == targetMode or state.Manual) then
-        FlyOverrides[address] = nil
-    end
-
-    if modeAfter == targetMode then
-        return true, "MovementMode restored to " .. tostring(modeAfter) .. "; " .. table.concat(attempts, "; ")
-    end
-    return false, "MovementMode recovery readback=" .. tostring(modeAfter) .. "; " .. table.concat(attempts, "; ")
+    local up = controller:IsInputKeyDown(SpaceBar) or controller:IsInputKeyDown(PageUp)
+    local down = controller:IsInputKeyDown(CrouchKey) or controller:IsInputKeyDown(PageDown)
+    if up == down then return end
+    -- EXODUS handles horizontal input in its Fly mode. Add only explicit vertical input.
+    pawn:K2_AddActorWorldOffset({ X = 0, Y = 0, Z = up and GHOST_VERTICAL_STEP or -GHOST_VERTICAL_STEP },
+        false, {}, true)
 end
 
-local function SetNoClip(pawn, enabled)
-    local address = Address(pawn)
-    if not address then return false, "could not identify the player pawn" end
-
-    if enabled then
-        if NoClipStates[address] then return true, "already enabled" end
-        local actorCollision = Read(pawn, "bActorEnableCollision")
-        if type(actorCollision) ~= "boolean" then
-            local readOk, value = pcall(function() return pawn:GetActorEnableCollision() end)
-            if readOk and type(value) == "boolean" then actorCollision = value end
-        end
-        local capsule = Read(pawn, "CapsuleComponent")
-        local capsuleCollision = ReadCollisionEnabled(capsule)
-        local controller = IsValid(CachedController) and CachedController or nil
-        local cheatManager = controller and Read(controller, "CheatManager") or nil
-        local nativeActions = {}
-        if IsValid(cheatManager) then
-            local ok, err = pcall(function() cheatManager:Ghost() end)
-            nativeActions[#nativeActions + 1] = "CheatManager.Ghost=" .. (ok and "called" or tostring(err))
-        end
-        local ghostOk, ghostError = pcall(function() pawn:ClientCheatGhost() end)
-        nativeActions[#nativeActions + 1] = "ClientCheatGhost=" .. (ghostOk and "called" or tostring(ghostError))
-
-        local collisionOverride = Read(pawn, "m_CharacterCollisionOverrideComponent")
-        if IsValid(collisionOverride) then
-            local request = {
-                m_OverrideCollisionEnabled = 0,
-                m_bAlsoAffectsMovement = true,
-            }
-            local beforeOk, before = pcall(function() return collisionOverride:IsCollisionOverrideEnabled() end)
-            local collisionOk, key = pcall(function()
-                return collisionOverride:SetCharacterCollisionOverride(request)
-            end)
-            local afterOk, after = pcall(function() return collisionOverride:IsCollisionOverrideEnabled() end)
-            if collisionOk and type(key) == "number" and afterOk and after == true then
-                NoClipStates[address] = {
-                    Pawn = pawn,
-                    CollisionOverride = collisionOverride,
-                    CollisionOverrideKey = key,
-                    CollisionOverrideBefore = beforeOk and before or nil,
-                    NativeGhostCalled = true,
-                }
-                return true, "collision override key=" .. tostring(key)
-                    .. "; IsCollisionOverrideEnabled=true; " .. table.concat(nativeActions, "; ")
-            end
-            if collisionOk and type(key) == "number" then
-                pcall(function() collisionOverride:PopCharacterCollisionOverride(key) end)
-            end
-            nativeActions[#nativeActions + 1] = "character collision override ineffective (key="
-                .. tostring(key) .. ", enabled=" .. (afterOk and tostring(after) or "unavailable") .. ")"
-        end
-
-        if type(actorCollision) == "boolean" then
-            local collisionOk, collisionError = pcall(function() pawn:SetActorEnableCollision(false) end)
-            local readOk, collisionAfter = pcall(function() return pawn:GetActorEnableCollision() end)
-            if collisionOk and readOk and collisionAfter == false then
-                NoClipStates[address] = { Pawn = pawn, ActorCollision = actorCollision, NativeGhostCalled = true }
-                return true, table.concat(nativeActions, "; ") .. "; actor collision readback=false"
-            end
-            nativeActions[#nativeActions + 1] = "actor collision disable failed (readback=" .. tostring(collisionAfter)
-                .. ", error=" .. tostring(collisionError) .. ")"
-        end
-
-        if IsValid(capsule) and capsuleCollision ~= nil then
-            local collisionOk, collisionError = pcall(function() capsule:SetCollisionEnabled(0) end)
-            if collisionOk and ReadCollisionEnabled(capsule) == 0 then
-                NoClipStates[address] = {
-                    Pawn = pawn,
-                    Capsule = capsule,
-                    CapsuleCollision = capsuleCollision,
-                    NativeGhostCalled = true,
-                }
-                return true, table.concat(nativeActions, "; ") .. "; capsule collision readback=0"
-            end
-            nativeActions[#nativeActions + 1] = "capsule collision disable failed (readback="
-                .. tostring(ReadCollisionEnabled(capsule)) .. ", error=" .. tostring(collisionError) .. ")"
-        end
-        DisableFly(pawn, true)
-        return false, "noclip failed; " .. table.concat(nativeActions, "; ")
+local function StartGhost(controller, pawn)
+    if Ghost then return Ghost.Loop ~= nil, GhostStatus(pawn) end
+    if not IsValid(pawn) then return false, "no local pawn" end
+    if Address(controller:K2_GetPawn()) ~= Address(pawn) then
+        return false, "reflected pawn lookup failed. Check the EXODUS UE4SS vtable configuration."
     end
 
-    local state = NoClipStates[address]
-    if state then
-        if state.NativeGhostCalled then
-            local controller = IsValid(CachedController) and CachedController or nil
-            local cheatManager = controller and Read(controller, "CheatManager") or nil
-            if IsValid(cheatManager) then pcall(function() cheatManager:Walk() end) end
-            pcall(function() pawn:ClientCheatWalk() end)
-        end
-        local collisionOk, collisionError
-        if IsValid(state.CollisionOverride) and state.CollisionOverrideKey ~= nil then
-            collisionOk, collisionError = pcall(function()
-                state.CollisionOverride:PopCharacterCollisionOverride(state.CollisionOverrideKey)
-            end)
-            if not collisionOk then return false, "could not pop collision override: " .. tostring(collisionError) end
-        elseif IsValid(state.Capsule) then
-            collisionOk, collisionError = pcall(function()
-                state.Capsule:SetCollisionEnabled(state.CapsuleCollision)
-            end)
-            if not collisionOk or ReadCollisionEnabled(state.Capsule) ~= state.CapsuleCollision then
-                return false, "could not restore capsule collision: " .. tostring(collisionError or "readback mismatch")
-            end
-        else
-            collisionOk, collisionError = pcall(function()
-                pawn:SetActorEnableCollision(state.ActorCollision)
-            end)
-            if not collisionOk then return false, "could not restore actor collision: " .. tostring(collisionError) end
-        end
-        NoClipStates[address] = nil
-        return true, CollisionText(pawn) .. "; noclip collision state restored"
+    local movement = Read(pawn, "CharacterMovement")
+    local collision = Read(pawn, "m_CharacterCollisionOverrideComponent")
+    local capsule = Read(pawn, "CapsuleComponent")
+    if not IsValid(movement) or not IsValid(collision) or not IsValid(capsule) then
+        return false, "player movement or collision component unavailable"
     end
+    local mode = Read(movement, "MovementMode")
+    if mode ~= MOVE_WALKING and mode ~= MOVE_NAV_WALKING then
+        return false, "stand on solid ground before enabling Ghost"
+    end
+    local start = pawn:K2_GetActorLocation()
+    local state = {
+        Pawn = pawn,
+        PawnAddress = Address(pawn),
+        ControllerAddress = Address(controller),
+        Movement = movement,
+        Collision = collision,
+        Start = { X = start.X, Y = start.Y, Z = start.Z },
+    }
+    Ghost = state
 
-    return true, "already disabled"
+    local ok, err = pcall(function()
+        local key = movement:ApplyMovementModeOverrideForBlueprint(MOVE_CUSTOM, AE_MOVE_FLY)
+        assert(type(key) == "number" and key > 0, "Fly override returned no handle")
+        state.MovementKey = key
+        key = collision:SetCharacterCollisionOverride({
+            m_OverrideCollisionProfileName = FName("NoCollision"),
+            m_OverrideCollisionEnabled = NO_COLLISION,
+            m_bAlsoAffectsMovement = true,
+        })
+        assert(type(key) == "number" and key > 0, "collision override returned no handle")
+        state.CollisionKey = key
+        assert(Read(movement, "MovementMode") == MOVE_CUSTOM and Read(movement, "CustomMovementMode") == AE_MOVE_FLY
+            and capsule:GetCollisionEnabled() == NO_COLLISION, "movement or collision readback did not match")
+        ApplyGhostInput(state, controller)
+        state.Loop = LoopInGameThreadWithDelay(GHOST_INTERVAL_MS, GhostTick)
+        assert(state.Loop, "game-thread input loop unavailable")
+    end)
+    if not ok then
+        local recovered, recovery = StopGhost()
+        return false, tostring(err) .. (recovered and "" or ". " .. recovery)
+    end
+    GhostRecovery = state
+    return true, GhostStatus(pawn)
 end
 
-local function ToggleImmortality(pawn, operation)
-    local deathComponent = Read(pawn, "m_DeathComponent")
-    if not IsValid(deathComponent) then return false, "the player has no valid death component" end
-
-    local address = Address(deathComponent)
-    if not address then return false, "could not identify the death component" end
-    local state = ImmortalityHandles[address]
-    local immortalOk, immortal = pcall(function() return deathComponent:IsImmortal() end)
-    local observed = immortalOk and tostring(immortal) or "unavailable"
-
-    if operation == "status" then return true, "IsImmortal=" .. observed end
-    if operation == "off" or (operation ~= "on" and state) then
-        if not state then return true, "no mod-owned immortality handle; IsImmortal=" .. observed end
-        local removeOk, removeError = pcall(function() deathComponent:RemoveImmortality(state.Handle) end)
-        if not removeOk then return false, "could not remove mod-owned handle: " .. tostring(removeError) end
-        ImmortalityHandles[address] = nil
-        local checkOk, checkValue = pcall(function() return deathComponent:IsImmortal() end)
-        return true, "removed mod-owned handle; IsImmortal=" .. (checkOk and tostring(checkValue) or "unavailable")
+local function RecoverGhost(controller, pawn)
+    local state = Ghost or GhostRecovery
+    if not state or not IsValid(state.Pawn) or Address(pawn) ~= state.PawnAddress
+        or Address(controller) ~= state.ControllerAddress then
+        return false, "no entry position for this pawn"
     end
-
-    if state then return true, "already enabled; IsImmortal=" .. observed end
-    local addOk, handle = pcall(function() return deathComponent:AddImmortality(MOD_NAME) end)
-    if not addOk or type(handle) ~= "number" then
-        return false, "AddImmortality did not return a handle: " .. tostring(handle)
+    if not pawn:K2_SetActorLocation(state.Start, false, {}, true) then
+        return false, "could not return to the entry position"
     end
-    ImmortalityHandles[address] = { Component = deathComponent, Handle = handle }
-    local checkOk, checkValue = pcall(function() return deathComponent:IsImmortal() end)
-    return true, "added mod-owned handle " .. tostring(handle)
-        .. "; IsImmortal=" .. (checkOk and tostring(checkValue) or "unavailable")
+    local ok, result = StopGhost()
+    if not ok then return false, result end
+    GhostRecovery = nil
+    return true, "returned to entry. " .. GhostStatus(pawn)
 end
+
+local function GhostCommand(_, parameters, ar)
+    local operation = parameters[1] and parameters[1]:lower() or "status"
+    if parameters[2] or (operation ~= "on" and operation ~= "off" and operation ~= "status" and operation ~= "recover") then
+        return Reply(ar, "Usage: exodus_ghost on|off|status|recover")
+    end
+    local controller, pawn = GetPlayerContext()
+    if operation == "status" then return Reply(ar, "Ghost " .. GhostStatus(pawn)) end
+    local ok, message
+    if operation == "on" then
+        ok, message = StartGhost(controller, pawn)
+    elseif operation == "recover" then
+        ok, message = RecoverGhost(controller, pawn)
+    else
+        ok, message = StopGhost()
+    end
+    return Reply(ar, (ok and "Ghost " or "Ghost failed. ") .. message)
+end
+
+
+local DAMAGE_IMMUNITY = 1
+local GodState
+local GodLoop
+
+local function GodComponents(pawn)
+    return Read(pawn, "m_DeathComponent"), Read(pawn, "PlayerHealth")
+end
+
+local function GodStatus(pawn)
+    local death, health = GodComponents(pawn)
+    local state = GodState and GodState.PawnAddress == Address(pawn) and GodState or nil
+    local mode = GodLoop and (state and "on" or "waiting for player") or (GodState and "recovery pending" or "off")
+    if not IsValid(death) or not IsValid(health) then return "God mode " .. mode .. ", no player health state" end
+    return string.format("God mode %s, immortal=%s, damage immune=%s, dead or dying=%s, health=%.1f/%.1f",
+        mode, tostring(death:IsImmortal()), tostring(health:IsPlayerImmuneToDamage({})),
+        tostring(death:IsDeadOrDying()), health:GetPlayerHealthAbsoluteValue(), health:GetPlayerHealthMaxValue())
+end
+
+local function ReleaseGod()
+    local state = GodState
+    if not state then return true end
+    if state.DamageKey then
+        local ok = not IsValid(state.Health) or pcall(function() state.Health:RemovePlayerImmunity(state.DamageKey) end)
+        if ok then state.DamageKey = nil end
+    end
+    if state.DeathKey then
+        local ok = not IsValid(state.Death) or pcall(function() state.Death:RemoveImmortality(state.DeathKey) end)
+        if ok then state.DeathKey = nil end
+    end
+    if state.DamageKey or state.DeathKey then return false end
+    GodState = nil
+    return true
+end
+
+local function ApplyGod(pawn)
+    local death, health = GodComponents(pawn)
+    if not IsValid(death) or not IsValid(health) or death:IsDeadOrDying() then
+        return false, "no living player with health and death components"
+    end
+    local state = { PawnAddress = Address(pawn), Death = death, Health = health }
+    GodState = state
+    local ok, err = pcall(function()
+        local key = death:AddImmortality(MOD_NAME)
+        assert(type(key) == "number" and key >= 0, "could not add immortality")
+        state.DeathKey = key
+        key = health:AddPlayerImmunity(DAMAGE_IMMUNITY, MOD_NAME, {})
+        assert(type(key) == "number" and key >= 0, "could not add damage immunity")
+        state.DamageKey = key
+        assert(death:IsImmortal() and health:IsPlayerImmuneToDamage({}), "immunity readback did not match")
+    end)
+    if not ok then
+        local restored = ReleaseGod()
+        return false, tostring(err) .. (restored and "" or ". Run exodus_god off to retry restoration.")
+    end
+    return true
+end
+
+local function TrackGodPawn()
+    local _, pawn = GetPlayerContext()
+    if GodState and GodState.PawnAddress == Address(pawn) then return end
+    if not ReleaseGod() or not IsValid(pawn) then return end
+    local death, health = GodComponents(pawn)
+    if not IsValid(death) or not IsValid(health) or death:IsDeadOrDying() then return end
+    local ok, err = ApplyGod(pawn)
+    if ok then
+        Reply(nil, GodStatus(pawn))
+    else
+        CancelDelayedAction(GodLoop)
+        GodLoop = nil
+        Reply(nil, "God mode failed on replacement pawn. " .. err)
+    end
+end
+
+local function GodCommand(_, parameters, ar)
+    local operation = parameters[1] and parameters[1]:lower() or "status"
+    if parameters[2] or (operation ~= "on" and operation ~= "off" and operation ~= "status") then
+        return Reply(ar, "Usage: exodus_god on|off|status")
+    end
+    local _, pawn = GetPlayerContext()
+    if operation == "on" and not GodLoop then
+        if not ReleaseGod() then return Reply(ar, "God mode restoration pending. Run exodus_god off.") end
+        local ok, err = ApplyGod(pawn)
+        if not ok then return Reply(ar, "God mode failed. " .. err) end
+        local scheduled, handle = pcall(LoopInGameThreadWithDelay, 250, TrackGodPawn)
+        if not scheduled or not handle then
+            ReleaseGod()
+            return Reply(ar, "God mode failed to start its pawn tracking. " .. GodStatus(pawn))
+        end
+        GodLoop = handle
+    elseif operation == "off" then
+        if GodLoop then CancelDelayedAction(GodLoop) end
+        GodLoop = nil
+        if not ReleaseGod() then return Reply(ar, "God mode restoration failed. Run exodus_god off to retry.") end
+    end
+    return Reply(ar, GodStatus(pawn))
+end
+
 
 local function GetActiveGunMode(pawn)
-    local weapon = Read(pawn, "EquippedWeapon")
-    if not IsValid(weapon) then return nil, "no equipped weapon component was found" end
-    local ok, gunMode = pcall(function() return weapon:GetActiveGunMode() end)
-    if not ok or not IsValid(gunMode) then return nil, "the equipped weapon has no active gun mode" end
+    local equipment = Read(pawn, "m_EquipmentComponent")
+    if not IsValid(equipment) then return nil, "no player equipment component" end
+    if not equipment:HasDrawnAnyItem() then return nil, "draw a weapon first" end
+
+    local slot = equipment:GetDrawnSlotTag()
+    local actor = equipment:GetEquippedNonConstActorFromSlotTag({ TagName = slot.TagName })
+    if not IsValid(actor) then return nil, "no actor in the drawn slot" end
+    local gunClass = StaticFindObject("/Script/AE.GunWeaponComponent3")
+    if not IsValid(gunClass) then return nil, "gun weapon class unavailable" end
+    local weapon = actor:GetComponentByClass(gunClass)
+    if not IsValid(weapon) then return nil, "the drawn item is not a gun" end
+    local gunMode = weapon:GetActiveGunMode()
+    if not IsValid(gunMode) then return nil, "the drawn gun has no active gun mode" end
     return gunMode
 end
 
-local function AmmoText(gunMode)
-    local parts = {}
-    for _, spec in ipairs({ { "GetAvailableAmmo", "available" }, { "GetReserveAmmo", "reserve" } }) do
-        local ok, value = pcall(function() return gunMode[spec[1]](gunMode) end)
-        parts[#parts + 1] = spec[2] .. "=" .. (ok and tostring(value) or "unavailable")
-    end
-    return table.concat(parts, ", ")
+local function ReadAmmo(gunMode)
+    return {
+        Available = gunMode:GetAvailableAmmo(),
+        Capacity = gunMode:GetAvailableAmmoCapacity(),
+        Reserve = gunMode:GetReserveAmmo(),
+    }
 end
 
+local function AmmoText(ammo)
+    return string.format("available=%d/%d, reserve=%d", ammo.Available, ammo.Capacity, ammo.Reserve)
+end
+
+local NoReloadLoop
+local NoReloadModes = {}
+local ReloadMode
+local ReloadPawnAddress
+local ReloadTicks = 0
+local CanceledReloads = 0
+
+local function RestoreAutoReload()
+    local restored = true
+    for address, state in pairs(NoReloadModes) do
+        local ok = not IsValid(state.Mode) or pcall(function()
+            state.Mode.m_bAutoReload = state.OriginalAuto
+            assert(Read(state.Mode, "m_bAutoReload") == state.OriginalAuto, "auto-reload readback did not match")
+        end)
+        if ok then NoReloadModes[address] = nil else restored = false end
+    end
+    return restored
+end
+
+local function TrackReloadMode(pawn)
+    local pawnAddress = Address(pawn)
+    if pawnAddress ~= ReloadPawnAddress then
+        assert(RestoreAutoReload(), "could not restore the previous pawn's gun modes")
+        ReloadPawnAddress = pawnAddress
+        ReloadMode = nil
+    end
+    local mode = IsValid(pawn) and GetActiveGunMode(pawn) or nil
+    if not IsValid(mode) then return end
+    ReloadMode = mode
+    local address = Address(mode)
+    local auto = Read(mode, "m_bAutoReload")
+    if type(auto) ~= "boolean" then error("active gun mode has no auto-reload property") end
+    if not NoReloadModes[address] then NoReloadModes[address] = { Mode = mode, OriginalAuto = auto } end
+    if auto then
+        mode.m_bAutoReload = false
+        assert(Read(mode, "m_bAutoReload") == false, "could not disable automatic reload")
+    end
+end
+
+local function RestoreReload()
+    if NoReloadLoop then CancelDelayedAction(NoReloadLoop) end
+    NoReloadLoop = nil
+    ReloadMode = nil
+    ReloadPawnAddress = nil
+    return RestoreAutoReload()
+end
+
+local function CancelActiveReload()
+    if IsValid(ReloadMode) and ReloadMode:IsReloading() then
+        ReloadMode:CancelReload()
+        if not ReloadMode:IsReloading() then CanceledReloads = CanceledReloads + 1 end
+    end
+end
+
+local function ReloadTick()
+    local ok, err = pcall(function()
+        ReloadTicks = (ReloadTicks + 1) % 4
+        if ReloadTicks == 0 then
+            local _, pawn = GetPlayerContext()
+            TrackReloadMode(pawn)
+        end
+        CancelActiveReload()
+    end)
+    if not ok then
+        local restored = RestoreReload()
+        Reply(nil, "No Reload stopped. " .. tostring(err) .. (restored and "" or ". Run exodus_noreload off to retry restoration."))
+    end
+end
+
+local function NoReloadStatus(pawn)
+    local state = NoReloadLoop and "on" or (next(NoReloadModes) and "recovery pending" or "off")
+    local mode, err = GetActiveGunMode(pawn)
+    if not mode then return "No Reload " .. state .. ", " .. err end
+    return "No Reload " .. state .. ", auto-reload=" .. tostring(Read(mode, "m_bAutoReload"))
+        .. ", reloading=" .. tostring(mode:IsReloading()) .. ", " .. AmmoText(ReadAmmo(mode))
+        .. ", reloads canceled=" .. tostring(CanceledReloads)
+end
+
+local function NoReloadCommand(_, parameters, ar)
+    local operation = parameters[1] and parameters[1]:lower() or "status"
+    if parameters[2] or (operation ~= "on" and operation ~= "off" and operation ~= "status") then
+        return Reply(ar, "Usage: exodus_noreload on|off|status")
+    end
+    local _, pawn = GetPlayerContext()
+    if operation == "on" and not NoReloadLoop then
+        if not RestoreReload() then return Reply(ar, "No Reload restoration pending. Run exodus_noreload off.") end
+        local ok, err = pcall(function()
+            CanceledReloads = 0
+            ReloadTicks = 0
+            TrackReloadMode(pawn)
+            CancelActiveReload()
+            NoReloadLoop = LoopInGameThreadWithDelay(25, ReloadTick)
+            assert(NoReloadLoop, "no game-thread action available")
+        end)
+        if not ok then
+            RestoreReload()
+            return Reply(ar, "No Reload failed. " .. tostring(err))
+        end
+    elseif operation == "off" and not RestoreReload() then
+        return Reply(ar, "No Reload restoration failed. Run exodus_noreload off to retry.")
+    end
+    return Reply(ar, NoReloadStatus(pawn))
+end
+
+
 local function Register(name, callback)
-    local registerHandler = RegisterConsoleCommandGlobalHandler
-    if type(registerHandler) ~= "function" then registerHandler = RegisterConsoleCommandHandler end
-    if type(registerHandler) ~= "function" then
-        print("[" .. MOD_NAME .. "] No UE4SS console command registration API for " .. name .. "\n")
-        return
-    end
-    local ok, err = pcall(registerHandler, name, callback)
-    if ok then
-        print("[" .. MOD_NAME .. "] Registered console command handler: " .. name .. "\n")
-    else
-        print("[" .. MOD_NAME .. "] Failed to register " .. name .. ": " .. tostring(err) .. "\n")
-    end
+    CommandCallbacks[string.lower(name)] = callback
+    print("[" .. MOD_NAME .. "] Registered local-player console command: " .. name .. "\n")
 end
 
 Register("exodus_help", function(_, _, ar)
-    return Reply(ar, "Commands: exodus_status; exodus_god [on|off|status]; exodus_fly [on|off]; exodus_noclip [on|off]; exodus_walk; exodus_ammo; exodus_refillmag")
+    return Reply(ar, "Commands: exodus_status, exodus_ghost on|off|status|recover, exodus_walk, exodus_god on|off|status, exodus_ammo, exodus_refillammo, exodus_noreload on|off|status, exodus_summon <class>, exodus_summonlist [filter] [page]")
 end)
 
 Register("exodus_status", function(_, _, ar)
     local controller, pawn = GetPlayerContext()
-    if not IsValid(controller) then return Reply(ar, "No valid local PlayerController was found") end
-    if not IsValid(pawn) then return Reply(ar, "Controller=" .. ClassName(controller) .. "; no valid player pawn") end
-
-    local manager = Read(controller, "CheatManager")
-    local cheatClass = Read(controller, "CheatClass")
-    local movement = GetMovement(pawn)
-    local deathComponent = Read(pawn, "m_DeathComponent")
-    local weapon = Read(pawn, "EquippedWeapon")
-    local movementMode = movement and Read(movement, "MovementMode") or "unavailable"
-    local collision = Read(pawn, "bActorEnableCollision")
-    local immortal = "unavailable"
-    if IsValid(deathComponent) then
-        local ok, value = pcall(function() return deathComponent:IsImmortal() end)
-        if ok then immortal = tostring(value) end
-    end
-    Reply(ar, "controller=" .. ClassName(controller) .. "; pawn=" .. ClassName(pawn)
-        .. "; cheatClass=" .. ClassName(cheatClass) .. "; cheatManager=" .. ClassName(manager)
-        .. "; movement=" .. (movement and ClassName(movement) or "<invalid>")
-        .. "; movementMode=" .. tostring(movementMode) .. "; collision=" .. tostring(collision)
-        .. "; immortal=" .. immortal .. "; equippedWeapon=" .. ClassName(weapon))
-    return true
+    if not IsValid(controller) then return Reply(ar, "No local controller") end
+    return Reply(ar, "Controller=" .. ClassName(controller) .. ", pawn=" .. ClassName(pawn)
+        .. ", cheat manager=" .. ClassName(Read(controller, "CheatManager")) .. ", Ghost " .. GhostStatus(pawn))
 end)
 
-Register("exodus_god", function(_, parameters, ar)
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
-    local operation = parameters[1] and string.lower(tostring(parameters[1])) or "toggle"
-    if operation ~= "on" and operation ~= "off" and operation ~= "status" and operation ~= "toggle" then
-        return Reply(ar, "Usage: exodus_god [on|off|status]")
-    end
-    local ok, message = ToggleImmortality(pawn, operation)
-    return Reply(ar, (ok and "God mode: " or "God mode failed: ") .. message)
-end)
+Register("exodus_ghost", GhostCommand)
+Register("exodus_fly", GhostCommand)
+Register("exodus_noclip", GhostCommand)
+Register("exodus_walk", function(_, _, ar) return GhostCommand(nil, { "off" }, ar) end)
 
-Register("exodus_fly", function(_, parameters, ar)
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
-    local operation = parameters[1] and string.lower(tostring(parameters[1])) or "toggle"
-    local enabled = operation == "on" or (operation == "toggle" and not FlyOverrides[Address(GetMovement(pawn)) or ""])
-    if operation ~= "on" and operation ~= "off" and operation ~= "toggle" then
-        return Reply(ar, "Usage: exodus_fly [on|off]")
-    end
-    local ok, message
-    if enabled then
-        ok, message = EnableFly(pawn)
-    else
-        local noClip = NoClipStates[Address(pawn) or ""]
-        if noClip then
-            ok, message = SetNoClip(pawn, false)
-        else
-            ok, message = DisableFly(pawn)
-        end
-    end
-    local movement = GetMovement(pawn)
-    return Reply(ar, "Fly mode " .. (ok and (enabled and "requested" or "restored") or "failed")
-        .. "; mode readback=" .. tostring(movement and Read(movement, "MovementMode") or "unavailable")
-        .. "; " .. tostring(message))
-end)
-
-Register("exodus_noclip", function(_, parameters, ar)
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
-    local operation = parameters[1] and string.lower(tostring(parameters[1])) or "toggle"
-    local address = Address(pawn)
-    local enabled = operation == "on" or (operation == "toggle" and address and not NoClipStates[address])
-    if operation ~= "on" and operation ~= "off" and operation ~= "toggle" then
-        return Reply(ar, "Usage: exodus_noclip [on|off]")
-    end
-    local ok, message = SetNoClip(pawn, enabled)
-    return Reply(ar, "Noclip " .. (ok and (enabled and "enabled" or "disabled") or "failed") .. "; " .. tostring(message))
-end)
-
-Register("exodus_walk", function(_, _, ar)
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
-    local address = Address(pawn)
-    local noClip = address and NoClipStates[address]
-    if noClip then
-        local collisionOk, collisionResult = SetNoClip(pawn, false)
-        if not collisionOk then return Reply(ar, "Could not restore collision: " .. tostring(collisionResult)) end
-    end
-    local ok, message = DisableFly(pawn, true)
-    local movement = GetMovement(pawn)
-    return Reply(ar, "Walk recovery " .. (ok and "requested" or "failed")
-        .. "; mode readback=" .. tostring(movement and Read(movement, "MovementMode") or "unavailable")
-        .. "; " .. tostring(message))
-end)
+Register("exodus_god", GodCommand)
+Register("exodus_noreload", NoReloadCommand)
 
 Register("exodus_ammo", function(_, _, ar)
     local _, pawn = GetPlayerContext()
     if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
     local gunMode, err = GetActiveGunMode(pawn)
     if not gunMode then return Reply(ar, "Ammo status unavailable: " .. err) end
-    return Reply(ar, "Active gun mode=" .. ClassName(gunMode) .. "; " .. AmmoText(gunMode))
+    return Reply(ar, "Active gun mode=" .. ClassName(gunMode) .. ", " .. AmmoText(ReadAmmo(gunMode)))
 end)
 
-Register("exodus_refillmag", function(_, _, ar)
+local function RefillAmmo(_, parameters, ar)
+    if parameters[1] then return Reply(ar, "Usage: exodus_refillammo") end
     local _, pawn = GetPlayerContext()
     if not IsValid(pawn) then return Reply(ar, "No valid player pawn was found") end
     local gunMode, err = GetActiveGunMode(pawn)
     if not gunMode then return Reply(ar, "Magazine refill unavailable: " .. err) end
-    local before = AmmoText(gunMode)
-    local refillOk, refillError = pcall(function() gunMode:RefillMagazine() end)
-    if not refillOk then return Reply(ar, "RefillMagazine failed: " .. tostring(refillError)) end
-    return Reply(ar, "RefillMagazine called; before {" .. before .. "}; after {" .. AmmoText(gunMode) .. "}")
-end)
-
-local function ToggleFlyFromKey()
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then
-        print("[" .. MOD_NAME .. "] F7: no valid player pawn\n")
-        return
-    end
-    local movement = GetMovement(pawn)
-    local address = Address(movement)
-    local enabled = address and not FlyOverrides[address]
-    local ok, message
-    if enabled then
-        ok, message = EnableFly(pawn)
-    else
-        ok, message = DisableFly(pawn)
-    end
-    print("[" .. MOD_NAME .. "] F7 flight " .. (ok and (enabled and "enabled" or "disabled") or "failed")
-        .. "; movement mode=" .. tostring(movement and Read(movement, "MovementMode") or "unavailable")
-        .. "; " .. tostring(message) .. "\n")
+    local before = ReadAmmo(gunMode)
+    if before.Capacity <= 0 then return Reply(ar, "The active gun mode has no refillable magazine") end
+    if before.Available >= before.Capacity then return Reply(ar, "Magazine already full. " .. AmmoText(before)) end
+    gunMode:RefillMagazine()
+    local after = ReadAmmo(gunMode)
+    return Reply(ar, (after.Available >= after.Capacity and "Magazine refilled. " or "Magazine did not fill. ")
+        .. "Before {" .. AmmoText(before) .. "}, after {" .. AmmoText(after) .. "}")
 end
 
-local function ToggleNoClipFromKey()
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then
-        print("[" .. MOD_NAME .. "] F8: no valid player pawn\n")
-        return
-    end
-    local address = Address(pawn)
-    local enabled = address and not NoClipStates[address]
-    local ok, message = SetNoClip(pawn, enabled)
-    print("[" .. MOD_NAME .. "] F8 noclip " .. (ok and (enabled and "enabled" or "disabled") or "failed")
-        .. "; " .. CollisionText(pawn)
-        .. "; " .. tostring(message) .. "\n")
+Register("exodus_refillammo", RefillAmmo)
+Register("exodus_refillmag", RefillAmmo)
+
+local SummonCatalog
+local LastSummonPath
+local SUMMON_PAGE_SIZE = 12
+
+local function GetSummonCatalog()
+    if not SummonCatalog then SummonCatalog = require("summon_catalog") end
+    return SummonCatalog
 end
 
-local function RecoverWalkFromKey()
-    local _, pawn = GetPlayerContext()
-    if not IsValid(pawn) then
-        print("[" .. MOD_NAME .. "] F9: no valid player pawn\n")
-        return
-    end
-    local address = Address(pawn)
-    local noClip = address and NoClipStates[address]
-    if noClip then
-        local collisionOk, collisionError = SetNoClip(pawn, false)
-        if not collisionOk then
-            print("[" .. MOD_NAME .. "] F9 could not restore collision: " .. tostring(collisionError) .. "\n")
-            return
+local function ShortClassName(path)
+    return path:match("([^.]+)$")
+end
+
+local function ResolveSummonPath(input)
+    if input:sub(1, 1) == "/" then return input end
+    local name = input:lower():gsub("_c$", "")
+    local paths = {}
+    for _, entry in ipairs(GetSummonCatalog()) do
+        local path = entry[2]
+        if ShortClassName(path):lower():gsub("_c$", "") == name then
+            paths[#paths + 1] = path
         end
     end
-    local ok, message = DisableFly(pawn, true)
-    local movement = GetMovement(pawn)
-    print("[" .. MOD_NAME .. "] F9 recovery " .. (ok and "requested" or "failed")
-        .. "; movement mode=" .. tostring(movement and Read(movement, "MovementMode") or "unavailable")
-        .. "; " .. CollisionText(pawn)
-        .. "; " .. tostring(message) .. "\n")
+    if #paths == 1 then return paths[1] end
+    if #paths > 1 then return nil, "class name is ambiguous. Use exodus_summonlist to find its full path." end
+    return nil, "class not found in the catalog. Try exodus_summonlist or enter a full class path."
 end
 
-local function RegisterTestKey(keyName, callback)
-    if not RegisterKeyBind or not Key or not Key[keyName] then
-        print("[" .. MOD_NAME .. "] Keybind API unavailable for " .. keyName .. "\n")
-        return
+local function SummonList(_, parameters, ar)
+    local filter = (parameters[1] or "all"):lower()
+    local page = tonumber(parameters[2] or "1")
+    if parameters[3] or not page or page < 1 or page % 1 ~= 0 then
+        return Reply(ar, "Usage: exodus_summonlist [filter|enemy|enemy:subtype|all] [page]")
     end
-    local wrappedCallback = function()
-        local now = os.clock()
-        local last = LastKeyFire[keyName]
-        if last and now - last < 0.4 then return end
-        LastKeyFire[keyName] = now
-        callback()
+    local matches = {}
+    local nativeEnemies = {}
+    local enemyFilter = filter == "enemy" and "" or filter:match("^enemy:(.*)$")
+    for _, entry in ipairs(GetSummonCatalog()) do
+        local category, path = entry[1], entry[2]
+        if enemyFilter then
+            if category == "Enemy" and path:lower():find(enemyFilter, 1, true) then
+                local results = path:sub(1, 8) == "/Script/" and nativeEnemies or matches
+                results[#results + 1] = entry
+            end
+        elseif filter == "all" or category:lower():find(filter, 1, true) or path:lower():find(filter, 1, true) then
+            matches[#matches + 1] = entry
+        end
     end
-    local ok, err = pcall(function() RegisterKeyBind(Key[keyName], wrappedCallback) end)
-    if not ok then
-        print("[" .. MOD_NAME .. "] Could not register " .. keyName .. ": " .. tostring(err) .. "\n")
-    else
-        print("[" .. MOD_NAME .. "] Registered " .. keyName .. " test key\n")
+    for _, entry in ipairs(nativeEnemies) do matches[#matches + 1] = entry end
+    if #matches == 0 then return Reply(ar, "No actor classes match " .. filter) end
+    local pages = math.ceil(#matches / SUMMON_PAGE_SIZE)
+    if page > pages then return Reply(ar, "Page out of range. Valid pages: 1-" .. pages) end
+
+    Reply(ar, string.format("Summon catalog. %d matching classes, page %d/%d.", #matches, page, pages))
+    local first = (page - 1) * SUMMON_PAGE_SIZE + 1
+    for index = first, math.min(first + SUMMON_PAGE_SIZE - 1, #matches) do
+        local entry = matches[index]
+        Reply(ar, entry[1] .. " | " .. entry[2])
     end
+    return true
 end
 
-local function RegisterFlightStepKey(keyName, direction)
-    if not RegisterKeyBind or not Key or not Key[keyName] then return end
-    local ok, err = pcall(function()
-        RegisterKeyBind(Key[keyName], function() StepManualFlight(direction) end)
+local function Summon(_, parameters, ar)
+    if not parameters[1] or parameters[2] then
+        return Reply(ar, "Usage: exodus_summon <class name or full class path>. Search with exodus_summonlist.")
+    end
+    local controller, pawn = GetPlayerContext()
+    if not IsValid(pawn) then return Reply(ar, "Summon unavailable. No local pawn.") end
+    local world = pawn:GetWorld()
+    if not IsValid(world) then return Reply(ar, "Summon unavailable. No local world.") end
+    if Address(controller:K2_GetPawn()) ~= Address(pawn) then
+        return Reply(ar, "Summon unavailable. Check the EXODUS UE4SS vtable configuration.")
+    end
+
+    local path, reason = ResolveSummonPath(parameters[1])
+    if not path then return Reply(ar, "Summon failed. " .. reason) end
+    local class = StaticFindObject(path)
+    if not IsValid(class) then
+        LoadAsset(path)
+        class = StaticFindObject(path)
+    end
+    if not IsValid(class) then return Reply(ar, "Summon failed. Could not load " .. path) end
+    local actorClass = StaticFindObject("/Script/Engine.Actor")
+    if not IsValid(actorClass) or not class:IsAnyClass() or not class:IsChildOf(actorClass) then
+        return Reply(ar, "Summon failed. The path must identify an Actor class.")
+    end
+
+    local origin = pawn:K2_GetActorLocation()
+    local view = controller:GetControlRotation()
+    local yaw = math.rad(view.Yaw)
+    local actor = world:SpawnActor(class, {
+        X = origin.X + 350 * math.cos(yaw),
+        Y = origin.Y + 350 * math.sin(yaw),
+        Z = origin.Z,
+    }, { Pitch = 0, Yaw = view.Yaw, Roll = 0 })
+    if not IsValid(actor) then
+        return Reply(ar, "Summon failed. The world rejected the spawn at this location for " .. path)
+    end
+
+    LastSummonPath = path
+    return Reply(ar, "Summoned " .. actor:GetFullName())
+end
+
+Register("exodus_summon", Summon)
+Register("exodus_summonlist", SummonList)
+
+
+if type(RegisterULocalPlayerExecPreHook) == "function" then
+    local hookOk, hookError = pcall(function()
+        RegisterULocalPlayerExecPreHook(function(_, _, fullCommand, ar)
+            local words = {}
+            for word in tostring(fullCommand):gmatch("%S+") do
+                words[#words + 1] = word
+            end
+            local commandName = string.lower(words[1] or "")
+            local callback = CommandCallbacks[commandName]
+            if not callback then return nil, nil end
+
+            local parameters = {}
+            for index = 2, #words do
+                parameters[index - 1] = words[index]
+            end
+            local callbackOk, handled = pcall(callback, fullCommand, parameters, ar)
+            if not callbackOk then
+                local line = "[" .. MOD_NAME .. "] " .. commandName .. " failed: " .. tostring(handled)
+                print(line .. "\n")
+                pcall(function() ar:Log(line) end)
+                return true, false
+            end
+            return handled ~= false, false
+        end)
+        print("[" .. MOD_NAME .. "] Installed ULocalPlayer::Exec command dispatcher\n")
     end)
-    if not ok then
-        print("[" .. MOD_NAME .. "] Could not register flight step key " .. keyName .. ": " .. tostring(err) .. "\n")
-    else
-        print("[" .. MOD_NAME .. "] Registered manual flight step key " .. keyName .. "\n")
+    if not hookOk then
+        print("[" .. MOD_NAME .. "] Could not install ULocalPlayer::Exec dispatcher: " .. tostring(hookError) .. "\n")
     end
+else
+    print("[" .. MOD_NAME .. "] ULocalPlayer::Exec hook API unavailable; console commands will not work\n")
 end
 
-RegisterTestKey("F7", ToggleFlyFromKey)
-RegisterTestKey("F8", ToggleNoClipFromKey)
-RegisterTestKey("F9", RecoverWalkFromKey)
-RegisterFlightStepKey("W", "forward")
-RegisterFlightStepKey("S", "back")
-RegisterFlightStepKey("A", "left")
-RegisterFlightStepKey("D", "right")
-RegisterFlightStepKey("Q", "down")
-RegisterFlightStepKey("E", "up")
+local function TrainerKey(key, callback, operation)
+    RegisterKeyBind(key, function()
+        ExecuteInGameThread(function()
+            local parameters = operation and { operation() } or {}
+            local ok, err = pcall(callback, nil, parameters)
+            if not ok then Reply(nil, "Trainer hotkey failed. " .. tostring(err)) end
+        end)
+    end)
+end
 
-print("[" .. MOD_NAME .. "] Ready. Commands: exodus_help, exodus_fly, exodus_noclip, exodus_walk. Keys: F7 flight, WASD/QE flight steps, F8 noclip, F9 recovery.\n")
+TrainerKey(Key.NUM_ONE, GhostCommand, function() return Ghost and "off" or "on" end)
+TrainerKey(Key.NUM_TWO, RefillAmmo)
+TrainerKey(Key.NUM_THREE, GodCommand, function() return (GodLoop or GodState) and "off" or "on" end)
+TrainerKey(Key.NUM_FOUR, NoReloadCommand, function()
+    return (NoReloadLoop or next(NoReloadModes)) and "off" or "on"
+end)
+TrainerKey(Key.NUM_FIVE, Summon, function() return LastSummonPath end)
+TrainerKey(Key.NUM_ZERO, GhostCommand, function() return "recover" end)
+print("[" .. MOD_NAME .. "] Ready. Numpad 1-5 controls the trainer. Numpad 0 recovers Ghost.\n")

@@ -2,6 +2,8 @@
 
 The in-game console opens in the Steam demo build 26657393. This page lists game and Unreal Engine commands found in the build's reflected command declarations. A declaration does not guarantee that a command is available in every gameplay state or has a visible effect.
 
+The trainer exposes prefixed commands alongside the game's native commands.
+
 ## Observed in gameplay
 
 | Command | Result |
@@ -13,6 +15,12 @@ The in-game console opens in the Steam demo build 26657393. This page lists game
 | Walk | No visible response. |
 | RefillPlayerAmmo | No visible effect. |
 | God | Not verified. |
+
+## Cheat manager
+
+The demo's Blueprint player controller selects the generated `AECheatManager` class. In Steam build 26657393, `EnableCheats()` leaves the manager unset at startup. The UE4SS CheatManagerEnabler mod constructs the selected class and assigns it to the controller so the native cheat-manager commands can resolve. The trainer uses player components directly.
+
+UE4SS build `30afe5ff` needs the supplied EXODUS vtable layout for reflected Lua calls. With corrected dispatch and the native manager present, `Ghost` produced no pawn movement or collision change and `RefillPlayerAmmo` left the drawn DMR's magazine and reserves unchanged.
 
 ## EXODUS commands
 
@@ -174,3 +182,21 @@ These methods are declared by Unreal Engine's CheatManager, PlayerController, HU
 | Walk | Walk() |
 
 Commands that alter quests, player state, actors, levels, or time can change gameplay or interrupt the current session. Several commands, including Crash, DestroyTarget, DestroyAll, DestroyPawns, and DamageTarget, can disrupt or destroy game state.
+
+## ExodusDebugCheatMod commands
+
+| Command | Numpad | Effect and verification |
+| --- | --- | --- |
+| `exodus_help` | | Lists commands. |
+| `exodus_status` | | Reports the local controller, pawn, cheat manager, and Ghost state. |
+| `exodus_ghost on\|off\|status` | 1 | Verified. WASD moves horizontally, Space or Page Up ascends, and C or Page Down descends. Space and C are reserved for flight while enabled. Off restores the gameplay bindings, movement, and collision at the current position. |
+| `exodus_ghost recover` | 0 | Verified. Returns to the entry position on the same pawn and restores normal movement. |
+| `exodus_ammo` | | Reads the drawn gun mode's available ammo, capacity, and reserves. |
+| `exodus_refillammo` | 2 | Verified on the Single Fire DMR. Refills the active magazine from reserve ammo and reports the changes. |
+| `exodus_god on\|off\|status` | 3 | Verified against fall damage. Adds or removes mod-owned damage immunity and immortality. |
+| `exodus_noreload on\|off\|status` | 4 | Verified on the Single Fire DMR. Disables automatic reload and cancels manual reload before ammunition transfers. Restores reload behavior on disable. |
+| `exodus_summon <class name or path>` | | Selects and spawns an actor. Verified with a TargetPoint, health kit, and Ghost Grunt. |
+| Repeat last summon | 5 | Spawns another actor of the last class successfully summoned in the current session. Prints usage help before the first successful summon. |
+| `exodus_summonlist [filter] [page]` | | Searches 1,317 candidate actor classes. Use `enemy` for the 66 enemy entries or `enemy:<subtype>` to filter within them. |
+
+`exodus_fly` and `exodus_noclip` alias `exodus_ghost`. `exodus_walk` disables Ghost at the current position. `exodus_refillmag` aliases `exodus_refillammo`.

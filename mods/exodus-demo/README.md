@@ -9,7 +9,7 @@ UE4SS mods and optional configuration for the Steam EXODUS Demo.
 | Motion blur off | `[SystemSettings]` in `Engine.ini` | Configuration provided; in-game result not verified |
 | Configurable gameplay FOV | CameraFOVMod plus `CameraFOV.ini` | Verified: F6 cycles Default, 85°, 95°, and 105° |
 | Skip five startup screens | StartupLogoSkipMod | Verified: skips the three logos, photosensitivity warning, and demo disclaimer |
-| Gameplay cheats | ExodusDebugCheatMod | Experimental; flight and noclip do not work |
+| Gameplay cheats | ExodusDebugCheatMod | Ghost, magazine refill, God mode, No Reload, and actor summoning tested in gameplay |
 
 The startup skip, FOV, and cheat mods require UE4SS. The motion-blur configuration does not.
 
@@ -19,7 +19,7 @@ The startup skip, FOV, and cheat mods require UE4SS. The motion-blur configurati
 - Steam build 26657393, executable 1.7.23.0
 - Unreal Engine version: 5.5.4
 - UE4SS: 4.0.0, build `30afe5ff`
-- Mod versions: StartupLogoSkipMod 0.2.0, CameraFOVMod 0.1.0, ExodusDebugCheatMod 0.1.0 experimental
+- Mod versions: StartupLogoSkipMod 0.2.0, CameraFOVMod 0.1.0, ExodusDebugCheatMod 0.3.2
 - Startup skip tested on the build listed above.
 
 See [the console command reference](COMMAND_AUDIT.md) for commands declared by the game and their observed results.
@@ -52,7 +52,7 @@ Automatically skips the three logo screens, the photosensitivity warning, and th
 
 ### ExodusDebugCheatMod
 
-This experimental mod registers console commands and test hotkeys for flight, noclip, immortality, and ammunition. Flight and noclip have no working in-game effect in the tested build. They are not listed as available features.
+The trainer provides numpad controls and console commands for Ghost movement, magazine refill, God mode, No Reload, and actor summoning. See the [trainer README](ExodusDebugCheatMod/README.md) for installation and test coverage, and the [summon catalog](ExodusDebugCheatMod/SUMMON_CATALOG.md) for actor classes and enemy subtypes.
 
 ## Install
 
