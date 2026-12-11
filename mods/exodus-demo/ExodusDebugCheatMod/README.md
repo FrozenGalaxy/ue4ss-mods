@@ -1,7 +1,7 @@
 # ExodusDebugCheatMod
 
 - Version 0.3.2
-- EXODUS Demo (Steam build 26657393)
+- EXODUS Demo (Steam build 26657393, executable 1.7.23.0)
 - Unreal Engine 5.5.4
 - UE4SS 4.0.0, build `30afe5ff`
 
@@ -46,6 +46,8 @@ The catalog contains 1,317 candidate actor classes identified from native reflec
 - **God mode** prevented damage and death in a fall test. A comparable fall after disabling killed the player and triggered checkpoint respawn.
 - **No Reload** canceled the tested DMR's manual reload and kept its empty magazine from auto-reloading with reserves available. Both reload paths resumed after disabling. Other weapon modes and reload paths have not been verified.
 - **Summon** created a TargetPoint, a visible health kit, and a visible Ghost Grunt in gameplay. Numpad 5 repeated the TargetPoint summon. This test verified actor creation. Encounter behavior and the remaining catalog entries have not been verified.
+
+Automatic handling of pawn replacement while a toggle is active has not been verified in gameplay.
 
 ## Remove
 
