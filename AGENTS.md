@@ -64,6 +64,9 @@ Use exact version numbers when known. Write `unknown` when evidence is unavailab
 - Document controls and user-visible outcomes in the mod README. Keep setup details out of the game's in-game text unless they help the player make a choice.
 - Keep repository content generic. Do not commit machine-specific paths, account details, tokens, private URLs, logs, dumps, save data, or references to the author's identity.
 - Write concise, user-facing documentation. Keep internal process notes out of published files.
+- Treat every README, guide, and command reference as documentation for public repo readers. Do not include conversation-derived narration, first-person or second-person references, requests/preferences from a chat, implementation work logs, or internal labels such as “possible future work” and “requested feature goals.” Keep internal backlog and design hypotheses outside the repo unless a public roadmap is explicitly requested.
+- State observed behavior directly and factually. Use compact status labels such as `Verified`, `Not verified`, or `Does not work`; avoid subjective wording such as “looked fine,” “appeared off,” or “the user confirmed.” Do not include private live values from screenshots, logs, or examples.
+- Put necessary procedures only in dedicated `Install`, `Use`, or `Remove` sections. Avoid one-off admonitions or conversational revert notes in feature descriptions. A removal step should name the file or setting to remove without addressing the reader personally.
 
 ## Testing and release
 

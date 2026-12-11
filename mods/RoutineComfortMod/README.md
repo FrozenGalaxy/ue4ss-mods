@@ -35,9 +35,7 @@ Use the numpad during gameplay.
 | Numpad 6 | Toggle the flashlight. The mod retries activation to handle the game's unreliable first ON event and restores captured light values when turned off. |
 | Numpad 7 | Write an on-demand checkpoint to the active save slot. |
 
-State messages appear in ROUTINE's chapter/subtitle area. The mod currently attempts to clear its message after four seconds and restore the previous subtitle; the latest expiry change has not been retested in-game.
-
-Only Numpad 1-7 are registered in this release. Development-only Numpad 8/9 bindings have been removed.
+Status messages appear in ROUTINE's chapter/subtitle area. Automatic dismissal after four seconds is not verified.
 
 ## Startup logos
 
@@ -66,12 +64,12 @@ Download the mod's release archive from the repository, or use the repository's 
    RoutineComfortMod : 1
    ```
 
-4. The package includes `Config/DefaultEngine.ini` and `Config/Windows/Engine.ini`. To install these settings, merge their movie-player sections into the matching game configuration files. Keep unrelated settings and back up the original files first. These settings have not been shown to skip ROUTINE's image-based logos.
+4. The package includes `Config/DefaultEngine.ini` and `Config/Windows/Engine.ini`. To install these settings, merge their movie-player sections into the matching game configuration files. Keep unrelated settings and back up the original files first. These settings do not skip ROUTINE's image-based logos.
 5. Launch the game and check `UE4SS.log` for the mod's load message or script errors. Confirm that the folder name and enabled entry match exactly.
 
 ## Save behavior
 
-Numpad 7 writes a checkpoint to the active save slot through ROUTINE's save archive API. It can change the checkpoint used by the game. The mod serializes player data separately from level actors; one earlier trace found zero actors with save IDs in the active level. Back up saves before using this feature.
+Numpad 7 writes a checkpoint to the active save slot through ROUTINE's save archive API. It can change the checkpoint used by the game. Back up saves before using this feature.
 
 ## Remove
 
@@ -82,9 +80,9 @@ Numpad 7 writes a checkpoint to the active save slot through ROUTINE's save arch
 
 ## Verification and limitations
 
-- The gameplay toggles and on-demand save were exercised on the target build. The in-game chapter/subtitle status display was confirmed visible.
-- The latest four-second status-message expiry change has not been checked in-game; earlier behavior could leave a message displayed.
-- Startup logo suppression did not work reliably in prior runs and remains experimental.
+- Gameplay toggles, on-demand save, and the chapter/subtitle status display were tested on the target build.
+- Automatic dismissal of status messages after four seconds is not verified.
+- Startup logo suppression does not work reliably and remains experimental.
 - The exact game release version was unavailable in executable metadata and is recorded as unknown.
 - The save feature writes to the active slot and can change the checkpoint. Back up save data before use.
 - Game or UE4SS updates can change reflected classes and behavior. Recheck compatibility after either is updated.

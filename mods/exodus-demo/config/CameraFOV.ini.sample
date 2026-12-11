@@ -1,0 +1,6 @@
+; Copy as CameraFOV.ini to %LOCALAPPDATA%\Exodus (Demo)\Saved\Config\Windows
+; F6 cycles Default, then three configurable sane gameplay FOV targets.
+; Values are limited to 60 through 110 degrees.
+FOVStep1=85
+FOVStep2=95
+FOVStep3=105
