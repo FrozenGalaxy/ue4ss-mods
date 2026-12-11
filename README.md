@@ -37,3 +37,7 @@ Use the [UE4SS mod request template](templates/ue4ss-mod-request.md) to describe
 ## Compatibility and license
 
 Each mod README records the game release version, executable/build version, Unreal Engine version, UE4SS version, and mod version. Unknown values are marked as unknown instead of guessed. The repository is licensed under AGPL-3.0-only unless a mod README says otherwise for separately licensed assets or dependencies.
+
+## AI-assisted code
+
+Some code is AI-assisted; code is human-reviewed and tested as documented in each mod's README.
