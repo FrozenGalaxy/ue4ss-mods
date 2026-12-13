@@ -9,9 +9,10 @@ UE4SS mods and optional configuration for the Steam EXODUS Demo.
 | Motion blur off | `[SystemSettings]` in `Engine.ini` | Configuration provided; in-game result not verified |
 | Configurable gameplay FOV | CameraFOVMod plus `CameraFOV.ini` | Verified: F6 cycles Default, 85°, 95°, and 105° |
 | Skip five startup screens | StartupLogoSkipMod | Verified: skips the three logos, photosensitivity warning, and demo disclaimer |
+| Configurable pause-menu FPS cap | [MenuFPSUnlockMod](MenuFPSUnlockMod/README.md) | Verified at 45 and 90 FPS through engine readback |
 | Gameplay cheats | ExodusDebugCheatMod | Ghost, magazine refill, God mode, No Reload, and actor summoning tested in gameplay |
 
-The startup skip, FOV, and cheat mods require UE4SS. The motion-blur configuration does not.
+The startup skip, FOV, pause-menu, and cheat mods require UE4SS. The motion-blur configuration does not.
 
 ## Versions and compatibility
 
@@ -19,7 +20,7 @@ The startup skip, FOV, and cheat mods require UE4SS. The motion-blur configurati
 - Steam build 26657393, executable 1.7.23.0
 - Unreal Engine version: 5.5.4
 - UE4SS: 4.0.0, build `30afe5ff`
-- Mod versions: StartupLogoSkipMod 0.2.0, CameraFOVMod 0.1.0, ExodusDebugCheatMod 0.3.2
+- Mod versions: StartupLogoSkipMod 0.2.0, CameraFOVMod 0.1.0, MenuFPSUnlockMod 0.1.0, ExodusDebugCheatMod 0.3.2
 - Startup skip tested on the build listed above.
 
 See [the console command reference](COMMAND_AUDIT.md) for commands declared by the game and their observed results.

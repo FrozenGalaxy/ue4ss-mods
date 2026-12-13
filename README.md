@@ -9,6 +9,7 @@ A collection of Lua mods for games built with Unreal Engine 4 or 5 and loaded th
 | ROUTINE Comfort Mod | ROUTINE | [Features, compatibility, and installation](mods/RoutineComfortMod/README.md) |
 | EXODUS Demo CameraFOVMod | EXODUS Demo | [Features, compatibility, and installation](mods/exodus-demo/CameraFOVMod/README.md) |
 | EXODUS Demo StartupLogoSkipMod | EXODUS Demo | [Features, compatibility, and installation](mods/exodus-demo/StartupLogoSkipMod/README.md) |
+| EXODUS Demo MenuFPSUnlockMod | EXODUS Demo | [Features, compatibility, and installation](mods/exodus-demo/MenuFPSUnlockMod/README.md) |
 
 See [the full mod catalog](mods/README.md).
 
